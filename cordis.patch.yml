@@ -1,0 +1,4 @@
+# Loader layer. Keep id and name equal to the package name.
+- insert:
+    - id: dsh-workspace-switch
+      name: dsh-workspace-switch

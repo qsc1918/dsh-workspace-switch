@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Fork to workspace",
+    "description": "Create a new conversation as a fork of an existing DSH conversation and place the fork in another Workspace. Open a conversation and click the folder-plus icon labelled “New fork in a workspace” in its header, then enter an existing local folder’s absolute path. The Host creates a new session ID, copies the default completed-turn prefix, and attaches only the new conversation to the target Workspace. The source conversation, history, title, and Workspace membership stay intact. Existing Workspaces are reused without renaming; a new one gets DSH’s default directory name. Only idle, non-archived ordinary conversations with a completed turn are supported. The fork uses the Host’s current default model and the source Agent preset. The flow is not atomic: a failure after creation can leave a new conversation or Workspace and is reported as partial, not retried. The dialog reports the new ID and target folder. Disabling the plugin removes the button and Remote interface but does not undo already-created forks."
+  }
+}

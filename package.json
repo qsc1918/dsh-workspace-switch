@@ -1,0 +1,30 @@
+{
+  "name": "dsh-workspace-switch",
+  "version": "0.2.0",
+  "description": "Create a new fork of an existing DSH conversation and place it in a target Workspace. The source conversation and its original Workspace membership stay intact.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "locale/*.json", "icon.svg", "cordis.patch.yml", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "inject": [] }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4 <0.4.0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.4 <0.4.0"
+  },
+  "engines": { "node": ">=20", "dsh": ">=0.3.0-rc.4 <0.4.0" },
+  "license": "MIT",
+  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "session-fork", "workspace", "conversation"]
+}
