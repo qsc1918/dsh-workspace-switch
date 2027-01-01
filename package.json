@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-switch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Create a new fork of an existing DSH conversation and place it in a target Workspace. The source conversation and its original Workspace membership stay intact.",
   "type": "module",
   "main": "src/index.js",
@@ -20,11 +20,20 @@
     "client": { "platform": "web", "inject": [] }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.1",
-    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4 <0.4.0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.4 <0.4.0"
+    "@deepseek-ai/cordis": "~4.3.0",
+    "@deepseek-ai/dsh-agent": ">=0.4.0-rc.2 <0.4.0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.4.0-rc.2 <0.4.0"
   },
-  "engines": { "node": ">=20", "dsh": ">=0.3.0-rc.4 <0.4.0" },
+  "engines": { "node": ">=20", "dsh": ">=0.4.0-rc.2 <0.4.0" },
   "license": "MIT",
+  "author": "qsc1918",
+  "homepage": "https://github.com/qsc1918/dsh-workspace-switch#readme",
+  "bugs": {
+    "url": "https://github.com/qsc1918/dsh-workspace-switch/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qsc1918/dsh-workspace-switch.git"
+  },
   "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "session-fork", "workspace", "conversation"]
 }

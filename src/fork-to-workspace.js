@@ -12,8 +12,11 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Mirrors the default boundary of the rc.4 session fork command. */
+// rc.2 stops standalone tails at step starts too and resolves the cut over stored events.
+// See the installed rc.2 dsh-api-session-controller fork-cut.ts.
 export function latestCompletedPrefixBoundary(events) {
+  const endsTail = (event) => event.type === 'turn/start' || event.type === 'step/start' || event.type === 'agent/inbox/spliced'
+    || (event.type === 'user/message' && event.surfaceOp === 'append');
   let lastTurnEnd;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     if (events[index].type === 'turn/end') { lastTurnEnd = events[index]; break; }
@@ -21,9 +24,7 @@ export function latestCompletedPrefixBoundary(events) {
   if (lastTurnEnd === undefined) return undefined;
   let boundary = lastTurnEnd.seq;
   for (const next of events.slice(boundary + 1)) {
-    if (next.type === 'turn/start'
-      || (next.type === 'user/message' && next.surfaceOp === 'append')
-      || next.type === 'agent/inbox/spliced') break;
+    if (endsTail(next)) break;
     boundary = next.seq;
   }
   return events[boundary]?.seq === boundary ? boundary : undefined;
@@ -90,6 +91,9 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
       }
       throw error;
     }
+    boundary = latestCompletedPrefixBoundary(typeof observed.data?.readEvents === 'function'
+      ? await observed.data.readEvents(0, typeof observed.persistedEventCount === 'number' ? observed.persistedEventCount : typeof observed.cursor === 'number' ? observed.cursor + 1 : undefined)
+      : observed.events);
     const header = observed.header;
     if (!header || header.id !== sessionId) throw new Error('The observation did not describe the requested source conversation.');
     const again = sourceRejected(ctx, sessionId);
@@ -97,7 +101,6 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
     if (header.origin !== undefined || header.parentSession !== undefined) {
       return failure('unsupported-session', 'Only ordinary conversations can be forked here. Subagent, side, rewind and delegated sessions are not supported.');
     }
-    boundary = latestCompletedPrefixBoundary(observed.events);
     if (boundary === undefined) {
       return failure('fork-unavailable', 'This conversation has no completed turn to fork. Finish a turn first; a blank conversation is not copied.');
     }
@@ -120,7 +123,7 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
       }
       resolvedPreset = resolved.id;
     }
-    // rc.4 keeps composeAgent on a private helper, so mirror its two public steps here:
+    // Mirror the official composition's two public setup steps here:
     // install the official model-selection hook and, when a registry exists, mount the preset.
     if (resolvedPreset !== undefined) {
       const presetId = resolvedPreset;
@@ -143,11 +146,20 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
     }
 
     let workspace;
+    let workspacePath;
     try {
       // No title argument: a new Workspace gets the official default name, and an existing one keeps its name.
       workspace = await ctx.workspaceRegistry.create(path);
     } catch (error) {
       return pathFailure(error);
+    }
+    try {
+      // rc.2 owns directories through the default environment, not Workspace.path.
+      // Read it before publishing a fork so a missing registry contract cannot create an orphan.
+      workspacePath = ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId);
+      if (typeof workspacePath !== 'string' || workspacePath === '') throw new Error('The target Workspace has no usable main directory.');
+    } catch (error) {
+      return partial('incomplete', 'target-directory', `DSH could not confirm the target Workspace directory: ${messageOf(error)}`, workspace.id);
     }
 
     const workspaceId = workspace.id;
@@ -163,7 +175,7 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
       child = await observed.data.fork(childId, {
         at: boundary,
         meta: {
-          cwd: workspace.path,
+          cwd: workspacePath,
           ...(resolvedPreset === undefined ? {} : { agentPreset: resolvedPreset }),
         },
       });
@@ -178,12 +190,12 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
       const agent = ctx.agents.get(childId);
       if (agent === undefined) throw new Error('The new Agent is not available for directory verification.');
       let directoryRepaired = false;
-      if (ctx.workingDirectory.get(agent.session) !== workspace.path) {
+      if (ctx.workingDirectory.get(agent.session) !== workspacePath) {
         directoryRepaired = true;
         // Replayed workspace-root/change events can leave a fork on its source directory even
         // though its header already names the target. Correct only the newly published Agent.
-        const committed = await ctx.workingDirectory.set(agent, workspace.path);
-        if (committed !== workspace.path || ctx.workingDirectory.get(agent.session) !== workspace.path) {
+        const committed = await ctx.workingDirectory.set(agent, workspacePath);
+        if (committed !== workspacePath || ctx.workingDirectory.get(agent.session) !== workspacePath) {
           throw new Error('The new Agent did not confirm the target working directory after correction.');
         }
       }
@@ -192,7 +204,7 @@ export async function performForkToWorkspace(ctx, request, installModelSelection
         sourceSessionId: sessionId,
         sessionId: childId,
         workspaceId,
-        workspacePath: workspace.path,
+        workspacePath,
         workspaceTitle: workspace.title,
         boundarySeq: boundary,
         directoryRepaired,

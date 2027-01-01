@@ -1,6 +1,6 @@
 /*
- * dsh-workspace-switch — browser half for DSH 0.3.0-rc.4.
- * A conversation-header trigger opens a portal dialog. The Host creates a NEW fork through the
+ * dsh-workspace-switch — browser half for DSH 0.4.0-rc.2.
+ * A native sidebar menu item or conversation-header trigger opens a portal dialog. The Host creates a NEW fork through the
  * official APIs; this half only validates input, displays the returned child, and asks the
  * official client services to refresh and reveal that child. Plain JS: installed DSH loads this
  * bundle directly; react and react-dom are the only required modules.
@@ -285,15 +285,30 @@ window.__ModuleLoader__.load({
       if (locale && typeof locale.register === 'function') ctx.effect(() => locale.register(NS, { zh, en }), 'workspace-switch.locales');
       const t = translator(locale && typeof locale.bind === 'function' ? locale.bind(NS) : undefined);
 
+      // The native contextMenus contribution opens a separate dialog host in shell.overlay.
+      // The clicked session stays captured even when it is not the conversation in view.
+      // Both the header button and the menu dialog render the same Action implementation.
+      const menuBridge = { show: null };
+      function MenuHost() {
+        const [menuSessionId, setMenuSessionId] = react.useState('');
+        menuBridge.show = setMenuSessionId;
+        if (!menuSessionId) return null;
+        return h(Action, {
+          key: menuSessionId, menu: true, sessionId: menuSessionId,
+          onClosed: () => setMenuSessionId(current => current === menuSessionId ? '' : current),
+        });
+      }
+
       function Action(props) {
         const { sessionId } = props;
-        const [open, setOpen] = react.useState(false);
+        const [open, setOpen] = react.useState(props.menu === true);
         const [draft, setDraft] = react.useState('');
         const [phase, setPhase] = react.useState('idle');
         const [message, setMessage] = react.useState('');
         const [result, setResult] = react.useState(null);
         const [invalid, setInvalid] = react.useState(false);
         const [postNote, setPostNote] = react.useState('');
+        const [refreshing, setRefreshing] = react.useState(false);
         const triggerRef = react.useRef(null);
         const dialogRef = react.useRef(null);
         const inputRef = react.useRef(null);
@@ -307,10 +322,16 @@ window.__ModuleLoader__.load({
         const errorId = dialogId + '-status';
         const sessionRef = react.useRef(sessionId);
         const sequenceRef = react.useRef(0);
+        const initialSessionRef = react.useRef(sessionId);
         sessionRef.current = sessionId;
 
         react.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-        react.useEffect(() => { sequenceRef.current += 1; pendingRef.current = false; setOpen(false); setPhase('idle'); setMessage(''); setResult(null); setInvalid(false); setDraft(''); setPostNote(''); }, [sessionId]);
+        react.useEffect(() => {
+          if (initialSessionRef.current === sessionId) return; // A menu-host dialog starts open; only a later switch resets it.
+          initialSessionRef.current = sessionId;
+          sequenceRef.current += 1; pendingRef.current = false; // a new session discards an older session's in-flight UI intent
+          setOpen(false); setPhase('idle'); setMessage(''); setResult(null); setInvalid(false); setDraft(''); setPostNote(''); setRefreshing(false);
+        }, [sessionId]);
         react.useEffect(() => {
           if (!open) return undefined;
           const prior = previousFocusRef.current || document.activeElement;
@@ -334,17 +355,18 @@ window.__ModuleLoader__.load({
           return () => {
             document.removeEventListener('keydown', keydown);
             document.body.style.overflow = overflow;
-            if (mountedRef.current && prior && prior.isConnected) { try { prior.focus({ preventScroll: true }); } catch (_) {} }
+            // Menu-host dialogs keep priorFocusRef unset; the shared menu restores its opener.
           };
         }, [open]);
 
         function close() {
           if (pendingRef.current) return;
-          setOpen(false); setPhase('idle'); setMessage(''); setResult(null); setInvalid(false); setDraft(''); setPostNote('');
+          if (props.menu && typeof props.onClosed === 'function') { props.onClosed(); return; }
+          setOpen(false); setPhase('idle'); setMessage(''); setResult(null); setInvalid(false); setDraft(''); setPostNote(''); setRefreshing(false);
         }
         function openDialog() {
-          previousFocusRef.current = triggerRef.current || document.activeElement;
-          setMessage(''); setResult(null); setInvalid(false); setPhase('idle'); setDraft(''); setPostNote(''); setOpen(true);
+          previousFocusRef.current = props.menu ? previousFocusRef.current : (triggerRef.current || document.activeElement);
+          setMessage(''); setResult(null); setInvalid(false); setPhase('idle'); setDraft(''); setPostNote(''); setRefreshing(false); setOpen(true);
         }
 
         async function submit(event) {
@@ -354,7 +376,7 @@ window.__ModuleLoader__.load({
           const check = validatePathInput(draft);
           if (!check.ok) { setMessage(t('dialog.' + check.code)); setInvalid(true); setPhase('error'); return; }
           const token = ++sequenceRef.current;
-          pendingRef.current = true; setPhase('busy'); setMessage(''); setResult(null); setInvalid(false); setPostNote('');
+          pendingRef.current = true; setPhase('busy'); setMessage(''); setResult(null); setInvalid(false); setPostNote(''); setRefreshing(false);
           let decoded;
           try {
             const service = await forkService(ctx);
@@ -366,20 +388,23 @@ window.__ModuleLoader__.load({
           if (decoded.kind === 'success') {
             const value = decoded.value;
             if (value.sourceSessionId !== sessionId) { setMessage(t('dialog.malformed')); setInvalid(false); setPhase('error'); return; }
-            setResult(value); setInvalid(false); setDraft(value.workspacePath); setMessage(t('dialog.success')); setPhase('success');
-            // These are best-effort UI actions. Their failure never changes the Host's committed result.
+            // The Host's committed success is final. Refresh and navigation are best-effort
+            // follow-ups whose state must settle so a completed flow never stays "refreshing".
+            setResult(value); setInvalid(false); setDraft(value.workspacePath); setMessage(t('dialog.success')); setPhase('success'); setRefreshing(true);
             let uiFailed = false;
             try {
               if (ctx.sessions && typeof ctx.sessions.refreshProjections === 'function') await ctx.sessions.refreshProjections(value.sessionId);
               if (ctx.sessions && typeof ctx.sessions.refresh === 'function') await ctx.sessions.refresh();
             } catch (_) { uiFailed = true; }
             if (!mountedRef.current || sequenceRef.current !== token || sessionRef.current !== sessionId) return;
+            // A refresh failure does not prevent navigation: these remain separate best-effort actions.
             try {
               if (!ctx.uiWorkspace || typeof ctx.uiWorkspace.openSession !== 'function') throw new Error('Navigation unavailable');
               ctx.uiWorkspace.openSession(value.sessionId);
             } catch (_) { uiFailed = true; }
             if (!mountedRef.current || sequenceRef.current !== token || sessionRef.current !== sessionId) return;
             setPostNote(uiFailed ? t('dialog.openFailed') : '');
+            setRefreshing(false);
           } else if (decoded.kind === 'refusal') {
             const refusal = decoded.value;
             const key = 'error.' + refusal.code;
@@ -406,7 +431,7 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M8.5 14h7m0 0-2.2-2.2M15.5 14l-2.2 2.2' }),
           h('path', { d: 'M12 9v4m0 0-2-2m2 2 2-2' })));
 
-        if (!open) return trigger;
+        if (!open) return props.menu ? null : trigger;
         let portalTarget = typeof document !== 'undefined' ? document.body : null;
         let createPortal;
         try { createPortal = require('react-dom').createPortal; } catch (_) { createPortal = null; }
@@ -437,7 +462,7 @@ window.__ModuleLoader__.load({
               h('p', { id: helpId, className: 'dsh-ws-help' }, t('dialog.help')),
               status,
               successDetails,
-              phase === 'success' && !postNote ? h('p', { className: 'dsh-ws-muted', role: 'status', 'aria-live': 'polite' }, t('dialog.pending')) : null,
+              refreshing ? h('p', { className: 'dsh-ws-muted', role: 'status', 'aria-live': 'polite' }, t('dialog.pending')) : null,
               postNote ? h('p', { className: 'dsh-ws-status', role: 'alert', 'data-tone': 'error' }, postNote) : null,
               h('div', { className: 'dsh-ws-foot' },
                 phase === 'success'
@@ -445,13 +470,25 @@ window.__ModuleLoader__.load({
                   : [h('button', { key: 'cancel', type: 'button', className: 'dsh-ws-btn', 'data-kind': 'ghost', onClick: close, disabled: pending }, t('dialog.cancel')),
                      h('button', { key: 'submit', type: 'submit', className: 'dsh-ws-btn', 'data-kind': 'primary', disabled: pending }, pending ? t('dialog.busy') : t('dialog.submit'))])),
             h('p', { className: 'dsh-ws-note' }, t('dialog.keep'))));
-        return h(react.Fragment, null, trigger, createPortal(dialog, portalTarget));
+        return h(react.Fragment, null, props.menu ? null : trigger, createPortal(dialog, portalTarget));
       }
 
       ctx.slots.inject(SLOT, () => ctx.slots.register({
         name: SLOT, id: CODE, order: -3, locale: NS,
         inject: () => ({ t }),
       }, Action));
+      ctx.inject(['contextMenus'], (menuCtx) => {
+        const dispose = menuCtx.contextMenus.register({
+          id: NS + '.sidebar', target: 'session', order: 320,
+          resolve: (target) => [{
+            id: NS + '.fork', label: t('action.label'), icon: { key: 'workspace.fork' },
+            failureLabel: t('dialog.unavailable'),
+            run: () => { menuCtx.contextMenus.close(); if (isId(target.sessionId) && menuBridge.show) menuBridge.show(target.sessionId); },
+          }],
+        });
+        menuCtx.effect(() => dispose, 'workspace-switch.sidebar-menu');
+      });
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: CODE + '.dialog', order: -100, locale: NS }, MenuHost));
     }
 
     exports.apply = apply;

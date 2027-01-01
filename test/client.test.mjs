@@ -171,4 +171,34 @@ test('dialog wiring uses a native button, portal, pending guard and refresh befo
   assert.ok(source.indexOf('await ctx.sessions.refresh()') < source.indexOf('ctx.uiWorkspace.openSession(value.sessionId)'));
   assert.match(source, /let uiFailed = false/);
   assert.match(source, /The new conversation was created, but automatically opening it or refreshing the list failed/);
+  // Success is not a loading state: only the explicit in-flight refresh flag shows that hint.
+  assert.match(source, /const \[refreshing, setRefreshing\] = react\.useState\(false\)/);
+  assert.match(source, /setMessage\(t\('dialog\.success'\)\); setPhase\('success'\); setRefreshing\(true\)/);
+  assert.match(source, /refreshing \? h\('p', \{ className: 'dsh-ws-muted', role: 'status', 'aria-live': 'polite' \}, t\('dialog\.pending'\)\) : null/);
+  assert.doesNotMatch(source, /phase === 'success' && !postNote \?/);
+  const nav=source.indexOf('ctx.uiWorkspace.openSession(value.sessionId)');
+  assert.ok(nav>source.indexOf('await ctx.sessions.refresh()'));
+  assert.ok(nav<source.lastIndexOf('setRefreshing(false)'));
+  assert.equal((source.match(/setRefreshing\(false\)/g) || []).length >= 4,true,'clears refreshing on settle and on reset/close');
+});
+
+test('menu-host dialog starts open and ignores initial header-trigger reset; closing the dialog does not change its source', () => {
+  assert.match(source, /const \[open, setOpen\] = react\.useState\(props\.menu === true\)/);
+  assert.match(source, /if \(initialSessionRef\.current === sessionId\) return; \/\/ A menu-host dialog starts open; only a later switch resets it\./);
+  assert.match(source, /props\.menu \? previousFocusRef\.current : \(triggerRef\.current \|\| document\.activeElement\)/);
+  assert.match(source, /if \(props\.menu && typeof props\.onClosed === 'function'\) \{ props\.onClosed\(\); return; \}/);
+  assert.match(source, /ctx\.slots\.inject\(SLOT[\s\S]*inject: \(\) => \(\{ t \}\)/, 'header slot only reads its own supplied translation hook');
+  assert.match(source, /return h\(react\.Fragment, null, props\.menu \? null : trigger, createPortal\(dialog, portalTarget\)\)/, 'menu-host dialog renders no extra header trigger');
+});
+
+test('rc.2 native sidebar menu contribution opens a dialog bound to the clicked session, separately from the open conversation', () => {
+  assert.match(source, /ctx\.inject\(\['contextMenus'\]/);
+  assert.match(source, /id: NS \+ '\.sidebar', target: 'session', order: 320/);
+  assert.match(source, /label: t\('action\.label'\), icon: \{ key: 'workspace\.fork' \}/);
+  assert.match(source, /menuCtx\.contextMenus\.close\(\); if \(isId\(target\.sessionId\) && menuBridge\.show\) menuBridge\.show\(target\.sessionId\)/);
+  assert.match(source, /const \[menuSessionId, setMenuSessionId\] = react\.useState\(''\)/);
+  assert.match(source, /sessionId: menuSessionId,/);
+  assert.match(source, /react\.useState\(props\.menu === true\)/);
+  assert.match(source, /ctx\.slots\.inject\('shell\.overlay', \(\) => ctx\.slots\.register\(\{ name: 'shell\.overlay', id: CODE \+ '\.dialog', order: -100, locale: NS \}, MenuHost\)\)/);
+  assert.equal(module.__workspaceSwitchTest.menuRegistration, undefined);
 });

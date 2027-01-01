@@ -12,7 +12,7 @@ const EVENTS = [
 function setup(overrides = {}) {
   const calls = [];
   const child = { flush: async () => calls.push('flush'), close: async () => calls.push('close') };
-  const ws = { id: 'ws-target', path: 'F:\\real-target', title: 'after', sessionIds: [], ...overrides.ws };
+  const ws = { id: 'ws-target', defaultEnvironmentId: 'env-target', title: 'after', sessionIds: [], ...overrides.ws };
   const agent = { session: {}, status: 'idle', inbox: { hasPending: false } };
   let installedModelSelection = 0;
   let publishedId;
@@ -37,7 +37,8 @@ function setup(overrides = {}) {
         return { agent, dispose() {} };
       },
     },
-    workspaceRegistry: { archivedSessionIds: [], create: async (p) => { calls.push(['create', p]); if (overrides.wsError) throw overrides.wsError; return ws; } },
+    workspaceRegistry: { archivedSessionIds: [], create: async (p) => { calls.push(['create', p]); if (overrides.wsError) throw overrides.wsError; return ws; },
+      environments: { mainDirectory: (id) => { calls.push(['main-directory', id]); if (overrides.envError) throw overrides.envError; return overrides.actualPath ?? 'F:\\real-target'; } } },
     workingDirectory: { get: () => directory, set: async (a, p) => { calls.push(['set', a, p]); if (overrides.setError) throw overrides.setError; directory = p; return p; } },
     ...overrides.ctx,
   };
@@ -46,14 +47,31 @@ function setup(overrides = {}) {
 }
 const request = (extra = {}) => ({ sessionId: SOURCE, path: PATH, ...extra });
 
-test('official default boundary: standalone events before a new turn belong to the prefix', () => {
+test('official default boundary: standalone events include title but stop before turns, steps, messages and inbox input', () => {
   assert.equal(latestCompletedPrefixBoundary(EVENTS), 4);
   assert.equal(latestCompletedPrefixBoundary(EVENTS.slice(0, 5).map((e, i) => e.seq === 4 ? { ...e, type: 'turn/start' } : e)), 3);
   assert.equal(latestCompletedPrefixBoundary(EVENTS.slice(0, 5).map((e, i) => e.seq === 4 ? { ...e, type: 'user/message', surfaceOp: 'append' } : e)), 3);
+  assert.equal(latestCompletedPrefixBoundary(EVENTS.slice(0, 5).map((e, i) => e.seq === 4 ? { ...e, type: 'step/start' } : e)), 3);
+  assert.equal(latestCompletedPrefixBoundary([{ seq: 0, type: 'turn/end' }, { seq: 1, type: 'step/start' }, { seq: 2, type: 'session/title' }]), 0);
   assert.equal(latestCompletedPrefixBoundary([{ seq: 0, type: 'turn/start' }, { seq: 1, type: 'turn/end' }]), 1);
   assert.equal(latestCompletedPrefixBoundary([{ seq: 0, type: 'turn/start' }]), undefined);
   assert.equal(latestCompletedPrefixBoundary([]), undefined);
   assert.equal(latestCompletedPrefixBoundary([{ seq: 0, type: 'turn/end' }, { seq: 2, type: 'turn/end' }]), undefined);
+});
+
+test('rc.2 stored-only boundary ignores an in-memory interrupted closer beyond persistedEventCount', async () => {
+  const t = setup(); const original = t.ctx.sessionQuery.observeSession;
+  t.ctx.sessionQuery.observeSession = async () => {
+    const o = await original(SOURCE);
+    return { ...o, persistedEventCount: 3,
+      events: [...EVENTS.slice(0, 3), { seq: 3, type: 'turn/end', data: { reason: { kind: 'interrupted' } } }, { seq: 4, type: 'session/title' }],
+      data: { ...o.data, readEvents: async (...args) => {
+        assert.deepEqual(args, [0, 3]); return o.events.slice(0, 3).map((e, i) => e.type === 'turn/end' ? { ...e, seq: i, data: { reason: { kind: 'interrupted' } } } : e);
+      } } };
+  };
+  const result = await performForkToWorkspace(t.ctx, request(), t.install);
+  assert.equal(result.code, 'fork-unavailable'); assert.equal(t.calls.includes('dispose'), true);
+  assert.equal(t.calls.some(c => Array.isArray(c) && c[0] === 'create'), false);
 });
 
 test('creates a NEW fork, flushes before ownership transfer, attaches and repairs only the child', async () => {
@@ -69,7 +87,8 @@ test('creates a NEW fork, flushes before ownership transfer, attaches and repair
   assert.equal(result.workspaceTitle, 'after');
   assert.equal(result.boundarySeq, 4);
   assert.equal(result.directoryRepaired, true);
-  assert.deepEqual(t.calls.map(c => Array.isArray(c) ? c[0] : c), ['observe', 'create', 'fork', 'flush', 'publish', 'install-model-selection', 'mount', 'attach', 'set', 'dispose']);
+  assert.deepEqual(t.calls.map(c => Array.isArray(c) ? c[0] : c), ['observe', 'create', 'main-directory', 'fork', 'flush', 'publish', 'install-model-selection', 'mount', 'attach', 'set', 'dispose']);
+  assert.deepEqual(t.calls.find(c => Array.isArray(c) && c[0] === 'main-directory'), ['main-directory', 'env-target']);
   const fork = t.calls.find(c => Array.isArray(c) && c[0] === 'fork');
   assert.deepEqual(fork[2], { at: 4, meta: { cwd: 'F:\\real-target', agentPreset: 'standard' } });
   const publish = t.calls.find(c => Array.isArray(c) && c[0] === 'publish');
@@ -81,6 +100,7 @@ test('creates a NEW fork, flushes before ownership transfer, attaches and repair
   assert.equal(repair[1], t.agent);
   assert.equal(repair[2], 'F:\\real-target');
   assert.equal(t.calls.some(c => Array.isArray(c) && c[0] === 'set' && c[1] !== t.agent), false);
+  assert.ok(t.calls.indexOf(t.calls.find(c => c[0] === 'main-directory')) < t.calls.indexOf(t.calls.find(c => c[0] === 'fork')));
   assert.equal(t.ws.sessionIds[0], result.sessionId);
   assert.deepEqual(t.ws.sessionIds, [result.sessionId]);
   assert.equal(t.calls.at(-1), 'dispose');
@@ -90,6 +110,7 @@ test('already-canonical target needs no notice, and an existing workspace title 
   const t = setup({ ws: { title: 'Custom name' } });
   t.ctx.workingDirectory.get = () => 'F:\\real-target';
   const r = await performForkToWorkspace(t.ctx, request(), t.install);
+  assert.equal('path' in t.ws, false); // rc.2 workspaces expose environments, not a directory field
   assert.equal(r.ok, true);
   assert.equal(r.workspaceTitle, 'Custom name');
   assert.equal(r.directoryRepaired, false);
@@ -184,6 +205,16 @@ test('path failures are classified; failures after a fork report partial state a
   assert.equal(r.code, 'path-not-found'); assert.equal(r.childId, undefined); assert.equal(a.calls.includes('dispose'), true);
   const b = setup({ wsError: new Error('invalid path') });
   assert.equal((await performForkToWorkspace(b.ctx, request(), b.install)).code, 'path-invalid');
+  // A missing environment lookup is a confirmed preparation failure, never a newly-created fork.
+  for (const override of [{ envError: new Error('environment unavailable') }, { actualPath: '' }, { actualPath: 42 }]) {
+    const bad = setup(override);
+    const r = await performForkToWorkspace(bad.ctx, request(), bad.install);
+    assert.equal(r.ok, false); assert.equal(r.code, 'incomplete'); assert.equal(r.stage, 'target-directory');
+    assert.equal(r.workspaceId, 'ws-target'); assert.equal(r.childId, undefined);
+    assert.ok(r.message.length > 0);
+    assert.equal(bad.calls.some(c => Array.isArray(c) && c[0] === 'fork'), false);
+    assert.equal(bad.calls.includes('dispose'), true);
+  }
   for (const [override, stage] of [['publishError', 'publish'], ['attachError', 'attach'], ['setError', 'directory']]) {
     const t = setup({ [override]: new Error(stage + ' failed') });
     if (override === 'attachError') t.ctx.workingDirectory.get = () => 'F:\\real-target';

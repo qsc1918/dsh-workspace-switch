@@ -1,4 +1,4 @@
-/** Host plugin for DSH 0.3.0-rc.4. Forks a new conversation into a target Workspace; never moves the source. */
+/** Host plugin for DSH 0.4.0-rc.2. Forks a new conversation into a target Workspace; never moves the source. */
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { installModelSelection } from '@deepseek-ai/dsh-agent';
 import { performForkToWorkspace } from './fork-to-workspace.js';
